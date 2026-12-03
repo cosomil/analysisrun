@@ -143,6 +143,9 @@ streaming の最終出力は `result_csv` と `{data}/result_json`（欠損値�
 入力 TAR・schema・出力形式・終了コードとクライアントの実行例は
 [Streaming 入出力プロトコル](streaming.md) を参照。
 
+端末・streaming の並列 Worker は `ANALYSISRUN_WORKER_COMMAND` で起動コマンドを指定できる。
+[並列 Worker の外部コマンドと転送プロトコル v1](worker-protocol.md) を参照。
+
 旧 `run_analysis` API は未リリースのため、互換ラッパーは提供しない。
 実行入口は `read_context()`、レーン処理は `map()`、全体集約は `synthesize()`、
 最終 DataFrame の生成は `finalize()` で定義する。

@@ -10,6 +10,7 @@ import tarfile
 from collections.abc import Callable
 from io import BufferedReader, BytesIO
 from pathlib import Path
+from threading import enumerate as active_threads
 from threading import get_ident
 from typing import Any, BinaryIO, cast
 
@@ -32,9 +33,23 @@ from analysisrun.pipeline import (
 from analysisrun.pipeline_entrypoint import execute_entrypoint
 from analysisrun.pipeline_worker import ImageSink
 from tests import pipeline_worker_entry as entry
-from tests.support import read_tar_member
+from tests.support import external_worker_command, read_tar_member
 
 ENTRYPOINT = Path(entry.__file__)
+
+
+@pytest.fixture(params=["local", "external"])
+def worker_command(
+    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> str:
+    monkeypatch.setenv("ANALYSISRUN_MAX_WORKERS", "2")
+    if request.param == "external":
+        monkeypatch.setenv(
+            "ANALYSISRUN_WORKER_COMMAND", external_worker_command(ENTRYPOINT, tmp_path)
+        )
+    else:
+        monkeypatch.delenv("ANALYSISRUN_WORKER_COMMAND", raising=False)
+    return request.param
 
 
 def params(directory: Path, fault: str = "") -> dict[str, Any]:
@@ -50,7 +65,7 @@ def run(
     fault: str = "",
     on_image: ImageSink | None = None,
     on_value: Callable[[MapSegment, MapExecutionContext, int, Any], None] | None = None,
-    max_workers: int = 2,
+    max_workers: int | None = 2,
 ):
     stages = entry.definition()
     executor = p.MultiprocessMapExecutor(
@@ -101,7 +116,7 @@ def track_children(monkeypatch: pytest.MonkeyPatch):
 
 
 def test_parallel_segments_equivalent_and_reaped(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, worker_command: str
 ):
     processes = track_children(monkeypatch)
     thread_id = get_ident()
@@ -120,7 +135,7 @@ def test_parallel_segments_equivalent_and_reaped(
         snapshots.append(tuple(context.snapshot.paths.values()))
         assert all(path.exists() for path in context.snapshot.paths.values())
 
-    result = run(tmp_path, "parallel", on_image, on_value)
+    result = run(tmp_path, "parallel", on_image, on_value, max_workers=None)
     assert result.score.tolist() == [112, 114, 116, 118]
     assert len(images) == 4
     assert {image[0] for image in images} == set(targets())
@@ -130,6 +145,8 @@ def test_parallel_segments_equivalent_and_reaped(
     assert len((tmp_path / "preprocess").read_text().splitlines()) == 1
     assert all(paths == snapshots[0] for paths in snapshots)
     assert all(not path.exists() for path in snapshots[0])
+    relocated = list(tmp_path.glob("worker snapshots */*.pkl"))
+    assert len(relocated) == (8 if worker_command == "external" else 0)
     sequential_dir = tmp_path / "notebook"
     sequential_dir.mkdir()
 
@@ -146,6 +163,7 @@ def test_parallel_segments_equivalent_and_reaped(
     pd.testing.assert_frame_equal(result, expected)
 
 
+@pytest.mark.usefixtures("worker_command")
 def test_value_notified_before_worker_finishes(tmp_path: Path):
     def on_value(
         segment: MapSegment, context: MapExecutionContext, lane_id: int, value: Any
@@ -192,6 +210,7 @@ def test_failure_reaps_all_and_stops_progress(
     assert not (tmp_path / "finalize").exists()
 
 
+@pytest.mark.usefixtures("worker_command")
 def test_manifest_checks_parent_stages_before_maps(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -224,6 +243,80 @@ def test_worker_limit_default_and_split(monkeypatch: pytest.MonkeyPatch):
     assert [len(chunk) for chunk in chunks] == [3, 3, 3, 2]
     assert [item for chunk in chunks for item in chunk] == list(range(11))
     assert p._split_evenly_in_order([1], 4) == [[1]]
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        "",
+        "python worker.py",
+        "null",
+        '"python"',
+        '{"executable":"python"}',
+        "[]",
+        '[""]',
+        '["python", 3]',
+        r'["python", "\u0000"]',
+    ],
+)
+def test_invalid_worker_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setting: str
+):
+    processes = track_children(monkeypatch)
+    monkeypatch.setenv("ANALYSISRUN_WORKER_COMMAND", setting)
+    with pytest.raises(ValueError, match="ANALYSISRUN_WORKER_COMMAND"):
+        run(tmp_path)
+    assert not processes
+    assert not (tmp_path / "finalize").exists()
+
+
+def test_external_worker_start_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv(
+        "ANALYSISRUN_WORKER_COMMAND", external_worker_command(ENTRYPOINT, tmp_path)
+    )
+    processes = track_children(monkeypatch)
+    executable = tmp_path / "missing worker"
+    popen = subprocess.Popen
+
+    def fail_second_start(command: list[str], **kwargs: Any):
+        return popen([str(executable)] if processes else command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", fail_second_start)
+    threads = set(active_threads())
+    with pytest.raises(FileNotFoundError) as caught:
+        run(tmp_path)
+    assert caught.value.filename == str(executable)
+    assert len(processes) == 1
+    assert processes[0].poll() is not None
+    assert not set(active_threads()) - threads
+    assert not (tmp_path / "synthesize").exists()
+    assert not (tmp_path / "finalize").exists()
+
+
+@pytest.mark.usefixtures("worker_command")
+def test_worker_interruption_reaps_processes_and_threads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    processes = track_children(monkeypatch)
+    threads = set(active_threads())
+
+    def interrupt(*args: Any):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        run(tmp_path, "image-ack", on_image=interrupt)
+    assert len(processes) == 2
+    for proc in processes:
+        assert proc.poll() is not None
+        assert all(
+            stream is not None and stream.closed
+            for stream in (proc.stdin, proc.stdout, proc.stderr)
+        )
+    assert not set(active_threads()) - threads
+    assert not (tmp_path / "synthesize").exists()
+    assert not (tmp_path / "finalize").exists()
 
 
 def archive(entries: list[tuple[str, bytes]]):
@@ -425,6 +518,7 @@ def test_notebook_entrance_avoids_binary_stdout_and_pickle(
 
     monkeypatch.delenv("ANALYSISRUN_MODE", raising=False)
     monkeypatch.setenv("ANALYSISRUN_INTERACTIVITY", "notebook")
+    monkeypatch.setenv("ANALYSISRUN_WORKER_COMMAND", "invalid")
     monkeypatch.setattr(p.sys, "stdout", StringIO())  # pyright: ignore[reportPrivateImportUsage]
     monkeypatch.setattr(p.pickle, "dumps", lambda *a, **k: pytest.fail("no pickle"))  # pyright: ignore[reportPrivateImportUsage]
     result = execute_entrypoint(
@@ -467,6 +561,7 @@ def test_input_pickle_failure_cleans_snapshot_directory(
     assert directories and all(not path.exists() for path in directories)
 
 
+@pytest.mark.usefixtures("worker_command")
 @pytest.mark.parametrize(
     "fault,match",
     [
@@ -485,6 +580,7 @@ def test_bad_worker_response_retains_received_values_and_blocks_barrier(
     match: str,
 ):
     processes = track_children(monkeypatch)
+    threads = set(active_threads())
     monkeypatch.setenv("TEST_RESPONSE_FAULT", fault)
     values = {}
 
@@ -497,6 +593,7 @@ def test_bad_worker_response_retains_received_values_and_blocks_barrier(
         run(tmp_path, on_value=on_value)
     assert values  # accepted completions survive the subsequent failure
     assert all(proc.poll() is not None for proc in processes)
+    assert not set(active_threads()) - threads
     assert not (tmp_path / "synthesize").exists()
     assert not (tmp_path / "finalize").exists()
 
@@ -508,6 +605,7 @@ def test_truncation_inside_zero_payload_cannot_fake_end_markers():
         p._read_entries(BytesIO(data), lambda *args: None)
 
 
+@pytest.mark.usefixtures("worker_command")
 def test_images_arrive_before_worker_can_complete(tmp_path: Path):
     def on_image(data_name: str, *args: Any):
         (tmp_path / f"imageack-{data_name}").touch()

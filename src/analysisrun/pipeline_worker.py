@@ -1,4 +1,4 @@
-"""Trusted, same-environment Pipeline worker transport (internal API).
+"""Pipeline worker transport for trusted, compatible Python environments.
 
 Workers reconstruct definitions through the original entrypoint. Never load these
 pickle archives from an untrusted source. Only the main thread publishes events.
@@ -164,6 +164,29 @@ def worker_limit() -> int:
     if not setting.isascii() or not setting.isdecimal() or int(setting) <= 0:
         raise ValueError("ANALYSISRUN_MAX_WORKERS must be a positive integer")
     return int(setting)
+
+
+def _worker_command(entrypoint: Path) -> list[str]:
+    setting = os.environ.get("ANALYSISRUN_WORKER_COMMAND")
+    if setting is None:
+        return [sys.executable, str(entrypoint.resolve())]
+
+    message = (
+        "ANALYSISRUN_WORKER_COMMAND must be a non-empty JSON array of strings "
+        "with a non-empty executable and no NUL characters"
+    )
+    try:
+        command = json.loads(setting)
+    except (ValueError, RecursionError) as exc:
+        raise ValueError(message) from exc
+    if (
+        not isinstance(command, list)
+        or not command
+        or not all(isinstance(arg, str) and "\0" not in arg for arg in command)
+        or not command[0]
+    ):
+        raise ValueError(message)
+    return command
 
 
 class _CountingWriter:
@@ -505,7 +528,7 @@ class MultiprocessMapExecutor:
         queue_size: int = 16,
     ) -> None:
         self.manifest = canonical_manifest(stages)
-        self.entrypoint = Path(entrypoint).resolve()
+        self.command = _worker_command(Path(entrypoint))
         self.on_image = on_image
         self.max_workers = worker_limit() if max_workers is None else max_workers
         if type(self.max_workers) is not int or self.max_workers <= 0:
@@ -646,7 +669,7 @@ class MultiprocessMapExecutor:
             env = os.environ | {"ANALYSISRUN_PROCESS_ROLE": "parallel-worker"}
             for request, values in requests:
                 proc = subprocess.Popen(
-                    [sys.executable, str(self.entrypoint)],
+                    self.command,
                     stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,

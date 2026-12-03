@@ -17,7 +17,7 @@ import pandas as pd
 import pytest
 
 from analysisrun.tar import create_tar_from_dict
-from tests.support import read_tar_member
+from tests.support import external_worker_command, read_tar_member
 
 example = importlib.import_module("example.qc-feedback.__main__")
 ROOT = Path(__file__).resolve().parents[1]
@@ -45,7 +45,9 @@ def inputs(tmp_path: Path, values: list[int], names: list[str]) -> pd.DataFrame:
     )
 
 
-def run_script(tmp_path: Path, mode: str, *, failure: bool = False):
+def run_script(
+    tmp_path: Path, mode: str, *, failure: bool = False, external_worker: bool = False
+):
     env = {
         key: value
         for key, value in os.environ.items()
@@ -75,6 +77,8 @@ def run_script(tmp_path: Path, mode: str, *, failure: bool = False):
         if failure
         else ROOT / "example/qc-feedback/__main__.py"
     )
+    if external_worker:
+        env["ANALYSISRUN_WORKER_COMMAND"] = external_worker_command(script, tmp_path)
     return subprocess.run(
         [sys.executable, str(script)],
         cwd=ROOT,
@@ -94,6 +98,15 @@ def archive_entries(payload: bytes) -> dict[str, bytes]:
         entries = {member.name: read_tar_member(archive, member) for member in archive}
         assert raw[archive.offset : archive.offset + 1024] == b"\0" * 1024
     return entries
+
+
+def test_external_workers_preserve_qc_feedback(tmp_path: Path):
+    inputs(tmp_path, [10, 4, 10, 12], ["QC", "QC", "A", "B"])
+    local = run_script(tmp_path, "streaming")
+    external = run_script(tmp_path, "streaming", external_worker=True)
+    assert local.returncode == 0, local.stderr.decode()
+    assert external.returncode == 0, external.stderr.decode()
+    assert archive_entries(external.stdout) == archive_entries(local.stdout)
 
 
 @pytest.mark.parametrize("mode", ["notebook", "interactive", "streaming"])
