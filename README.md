@@ -166,3 +166,7 @@ preprocess は定義の先頭で最大一度だけ設定でき、finalize の実
 内部 Worker は `ANALYSISRUN_PROCESS_ROLE=parallel-worker` で識別し、実行モードとは
 分離します。Worker は元入力を読まず、親のスナップショットで指定 map 区間だけ実行します。
 CSV・Params・サンプル名の定義と外部 TAR のリクエスト形式は維持します。
+
+`ANALYSISRUN_WORKER_COMMAND` に JSON 文字列配列を設定すると、並列 Worker の起動を
+外部コマンドに委譲できます。設定例と TAR・Snapshot の取り扱いは
+[並列 Worker の外部コマンドと転送プロトコル v1](docs/worker-protocol.md) を参照してください。

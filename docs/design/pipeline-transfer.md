@@ -78,9 +78,11 @@ object 列内部のオブジェクトまでの完全分離は保証しない。p
 
 ## 転送 v1
 
-同一の信頼済み Python 環境で実行する。pickle は任意コード実行が可能なため、外部の
-信頼できない TAR / pkl を読み込むインターフェースとして公開しない。
-異なる Python バージョン間の互換性は対象外。`pickle.HIGHEST_PROTOCOL` を使用し、
+互換性のある信頼済み Python 環境間で実行する。pickle は任意コード実行が可能なため、
+TAR / pkl は信頼済みの実行環境間でのみ使用する。
+#100 の外部コマンドも同じ転送形式を使う。
+[外部コマンド向けの転送プロトコル v1](../worker-protocol.md) を参照。
+`pickle.HIGHEST_PROTOCOL` を使用し、
 事前に pickle できるか検査しない。実際の失敗をデータ種別・レーン・ステージを付けて通知する。
 
 `protocol_version = 1` は Manifest の version と独立。不一致はステージ実行前に拒否し、
@@ -140,6 +142,8 @@ error.json                  # 失敗時のみ
   "protocol_version": 1,
   "lane_id": 0,
   "data_name": "arbitrary/name",
+  "sample_name": "sample",
+  "stage_kind": "map",
   "stage_index": 3,
   "error_type": "ValueError",
   "message": "diagnostic message",

@@ -94,6 +94,9 @@ entrypoint で内部 Stage 列を再構築し、`execute_entrypoint()` へ渡す
   子は version、全 Manifest、半開区間、担当レーンを検証し、指定された map だけを実行する。
   連続 map のレーン内処理は逐次 Executor と共通で、中間 value は pickle 化しない。
   子では params と synthesized も各 map で独立して復元する。
+- 既定の起動コマンドは `[sys.executable, str(entrypoint.resolve())]`。
+  `ANALYSISRUN_WORKER_COMMAND` を設定すると、同じ転送・回収処理で外部コマンドを起動する。
+  [外部コマンド向けの転送プロトコル v1](../worker-protocol.md) を参照。
 - 並列上限は `os.process_cpu_count() or 1`。`ANALYSISRUN_MAX_WORKERS` は正の整数のみ許可。
   実プロセス数はレーン数との最小値。連続するレーン群を順序を保って均等分割し、
   Segment ごとに新規 worker を起動・回収する。ゼロレーンでは起動しない。
